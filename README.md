@@ -372,7 +372,6 @@ The processing code is separated by responsibility:
 - `enrich.py` contains the serial Store client and locale-scoped cache.
 - `export.py` contains CSV schemas, transaction flattening and the explicit
   `export_csv()` and `enrich_csv()` entry points.
-- `parse.py` is a small compatibility façade for older internal imports.
 
 Anonymised end-to-end fixtures cover basic export, cache-only enrichment and
 paid-only enriched export. They contain synthetic names, identifiers, amounts
