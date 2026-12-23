@@ -244,6 +244,40 @@ class TestClassify:
         assert source == "transaction"
         assert evidence == "sku_type=SUBSCRIPTION"
 
+    @pytest.mark.parametrize(
+        ("name", "expected"),
+        [
+            ("PlayStation®Plus: 30% off 12 Month Membership", "Subscription"),
+            ("PlayStation Plus 1 Month Membership", "Subscription"),
+            ("Weekend Promotion", "Promotion"),
+        ],
+    )
+    def test_promotional_ps_plus_membership_is_subscription(self, name, expected):
+        category, _is_ps_plus, _source, _evidence = _classify_detailed(
+            name,
+            "PROMOTION-SKU",
+            item_total=5595,
+            item_original=7995,
+            info={},
+            sku_type="PROMOTION",
+        )
+        assert category == expected
+
+    @pytest.mark.parametrize(
+        "info", [{"content_type": "ADD_ON"}, {"top_category": "add_on"}]
+    )
+    def test_virtual_currency_display_wins_over_add_on(self, info):
+        category, _is_ps_plus, source, evidence = _classify_detailed(
+            "Example Game - 1000 Coins",
+            "EX0001-PPSA00001_00-COINS",
+            item_total=1495,
+            item_original=1495,
+            info={**info, "store_display_classification": "VIRTUAL_CURRENCY"},
+        )
+        assert category == "In-Game Currency"
+        assert source == "store_api"
+        assert evidence == "store_display_classification=VIRTUAL_CURRENCY"
+
     def test_add_on_with_billing_term_name_is_subscription(self):
         category, is_ps_plus, source, evidence = _classify_detailed(
             "Fortnite Crew - 1 Month",
@@ -1967,7 +2001,7 @@ class TestSerialEnrichment:
         assert results["SKU001"]["metadata"]["content_type"] == "ADD_ON"
         assert cache["entries"][store_enrich._cache_key("SKU001")] == cached_record
 
-    def test_refresh_not_found_replaces_previous_success(self, monkeypatch):
+    def test_refresh_not_found_keeps_metadata_as_delisted(self, monkeypatch):
         def fake_fetch(sku, session=None):
             return {
                 "status": "not_found",
@@ -1992,10 +2026,60 @@ class TestSerialEnrichment:
             cache_mode=store_enrich.CacheMode.REFRESH,
         )
 
-        assert results["SKU001"]["status"] == "not_found"
+        assert results["SKU001"]["status"] == "delisted"
+        assert results["SKU001"]["metadata"] == {"content_type": "FULL_GAME"}
         record = cache["entries"][store_enrich._cache_key("SKU001")]
-        assert record["status"] == "not_found"
-        assert record["metadata"] == {}
+        assert record["status"] == "delisted"
+        assert record["metadata"] == {"content_type": "FULL_GAME"}
+
+    def test_delisted_metadata_is_reused_then_survives_another_404(self, monkeypatch):
+        cache = self._expired_success_cache(monkeypatch)
+        calls = []
+
+        def fake_fetch(sku, session=None):
+            calls.append(sku)
+            return {
+                "status": "not_found",
+                "metadata": {},
+                "cached": False,
+                "detail": "HTTP 404",
+            }
+
+        monkeypatch.setattr(store_enrich, "_store_session", self.FakeSession)
+        monkeypatch.setattr(store_enrich, "_fetch_sku", fake_fetch)
+
+        store_enrich._enrich_skus({"SKU001"}, cache)
+        reused = store_enrich._enrich_skus({"SKU001"}, cache)
+        assert calls == ["SKU001"]
+        assert reused["SKU001"]["status"] == "delisted"
+
+        later = store_enrich._utc_now() + store_enrich.SUCCESS_CACHE_TTL * 2
+        monkeypatch.setattr(store_enrich, "_utc_now", lambda: later)
+        again = store_enrich._enrich_skus({"SKU001"}, cache)
+        assert calls == ["SKU001", "SKU001"]
+        assert again["SKU001"]["status"] == "delisted"
+        assert again["SKU001"]["metadata"] == {"content_type": "ADD_ON"}
+
+    def test_empty_store_response_keeps_previous_metadata(self, monkeypatch):
+        cache = self._expired_success_cache(monkeypatch)
+        cached_record = dict(cache["entries"][store_enrich._cache_key("SKU001")])
+        monkeypatch.setattr(store_enrich, "_store_session", self.FakeSession)
+        monkeypatch.setattr(
+            store_enrich,
+            "_fetch_sku",
+            lambda sku, session=None: {
+                "status": "no_metadata",
+                "metadata": {},
+                "cached": False,
+                "detail": "HTTP 204",
+            },
+        )
+
+        results = store_enrich._enrich_skus({"SKU001"}, cache)
+
+        assert results["SKU001"]["status"] == "stale_cache"
+        assert results["SKU001"]["metadata"] == {"content_type": "ADD_ON"}
+        assert cache["entries"][store_enrich._cache_key("SKU001")] == cached_record
 
     def test_cache_only_uses_hits_and_marks_misses_without_session(self, monkeypatch):
         cache = store_enrich._empty_cache()

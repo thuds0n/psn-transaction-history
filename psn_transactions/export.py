@@ -748,36 +748,21 @@ def _write_csv(
             raise PSNTransactionsError(
                 f"Transaction JSON at {json_path} has an unexpected purchase structure."
             ) from exc
-    if enriched and paid_only and not include_base_games:
-        # Zero-cost base games stay out of the output, but they are still owned.
-        free_owners = {
-            relationships.product_key(cfg.get_locale(), product.get("skuId") or ""): (
-                product.get("orderItemId") or ""
-            )
-            for transaction in reference_transactions
-            for product in transaction["purchaseDetails"]["productPurchases"]
-        }
-        for row in rows:
-            item_id = free_owners.get(row.get("base_game_key") or "")
-            if row.get("base_game_ownership") == "not_in_history" and item_id:
-                row["base_game_ownership"] = "free"
-                row["base_game_match"] = "product"
-                row["base_game_order_item_id"] = item_id
-    if enriched and paid_only and include_base_games:
-        reference_skus = {
-            product["skuId"]
-            for transaction in reference_transactions
-            for product in transaction["purchaseDetails"]["productPurchases"]
-            if product.get("skuId")
-        }
-        new_skus = reference_skus - set(enrichment_results)
-        if new_skus:
-            enrichment_results.update(
-                store.enrich_skus(new_skus, cache, cache_mode=cache_mode)
-            )
-            if not cache_only:
-                store.save_cache(cache)
-        skus |= reference_skus
+        if include_base_games:
+            reference_skus = {
+                product["skuId"]
+                for transaction in reference_transactions
+                for product in transaction["purchaseDetails"]["productPurchases"]
+                if product.get("skuId")
+            }
+            new_skus = reference_skus - set(enrichment_results)
+            if new_skus:
+                enrichment_results.update(
+                    store.enrich_skus(new_skus, cache, cache_mode=cache_mode)
+                )
+                if not cache_only:
+                    store.save_cache(cache)
+            skus |= reference_skus
         try:
             reference_rows = flatten_transactions(
                 reference_transactions,
@@ -793,18 +778,23 @@ def _write_csv(
             ) from exc
         for row in reference_rows:
             row["inclusion_reason"] = "base_game_reference"
+        # Zero-cost base games decide ownership and game names even when they
+        # are left out of the output, so they are only dropped after linking.
         rows = sorted(rows + reference_rows, key=lambda row: row["date"], reverse=True)
         relationships.link_owned_base_games(rows)
-        console.print(
-            "Referenced base games — zero-cost purchase rows included: "
-            f"{len(reference_rows)}"
-        )
+        if include_base_games:
+            console.print(
+                "Referenced base games — zero-cost purchase rows included: "
+                f"{len(reference_rows)}"
+            )
 
     if enriched:
         relationships.assign_games(
             rows,
             {key: decision["game"] for key, decision in overrides.items() if decision["game"]},
         )
+    if enriched and paid_only and not include_base_games:
+        rows = [row for row in rows if row["inclusion_reason"] == "paid"]
     if overrides:
         matched = {row["product_key"] for row in rows} & set(overrides)
         console.print(
