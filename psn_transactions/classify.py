@@ -100,6 +100,12 @@ def classify_detailed(
         "PLAYSTATION PLUS" in name_upper or "PLAYSTATION®PLUS" in name_upper
     )
 
+    # Virtual currency is sold as add-on content, so this more specific Store
+    # classification has to win over the general add-on fields.
+    has_currency_display = "VIRTUAL_CURRENCY" in _store_tokens(
+        info, "store_display_classification"
+    )
+
     if sku_type_token == "SUBSCRIPTION" or tx_type_token == "CYCLE_SUBSCRIPTION":
         evidence = (
             f"sku_type={sku_type_token}"
@@ -140,6 +146,13 @@ def classify_detailed(
                 "product_name",
                 f'content_type={content_type}; product name contains "{term.group(0)}"',
             )
+        if has_currency_display:
+            return (
+                "In-Game Currency",
+                True if is_plus_name else None,
+                "store_api",
+                "store_display_classification=VIRTUAL_CURRENCY",
+            )
         return (
             "DLC / Add-on",
             True if is_plus_name else None,
@@ -169,6 +182,13 @@ def classify_detailed(
         )
 
     if top_category in {"ADD_ON", "ADDONS", "DOWNLOADABLE_CONTENT"}:
+        if has_currency_display:
+            return (
+                "In-Game Currency",
+                True if is_plus_name else None,
+                "store_api",
+                "store_display_classification=VIRTUAL_CURRENCY",
+            )
         return (
             "DLC / Add-on",
             True if is_plus_name else None,
@@ -210,6 +230,17 @@ def classify_detailed(
             f"sku_type={sku_type_token}",
         )
     if sku_type_token == "PROMOTION":
+        # A discounted PS Plus membership is still a membership; PROMOTION only
+        # describes how it was sold.
+        term = RECURRING_TERM_PATTERN.search(name) if is_plus_name else None
+        if term:
+            return (
+                "Subscription",
+                True,
+                "product_name",
+                "sku_type=PROMOTION; product name contains PS Plus and "
+                f'"{term.group(0)}"',
+            )
         return (
             "Promotion",
             True if is_plus_name else None,

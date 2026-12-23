@@ -602,6 +602,35 @@ def _fetch_with_http(
         )
 
 
+def _snapshot_ids(path: Path) -> set[str]:
+    """Return transaction IDs in an existing snapshot; empty if it is not one."""
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return set()
+    if not isinstance(payload, list):
+        return set()
+    return {
+        item["id"]
+        for item in payload
+        if isinstance(item, dict) and isinstance(item.get("id"), str)
+    }
+
+
+def _refuse_to_lose_transactions(path: Path, transactions: list) -> None:
+    """Stop a partial or empty fetch from replacing a fuller snapshot."""
+    fetched_ids = {
+        item.get("id") for item in transactions if isinstance(item, dict)
+    }
+    missing = _snapshot_ids(path) - fetched_ids
+    if missing:
+        raise PSNTransactionsError(
+            f"{path} was not replaced: it holds {len(missing)} transactions that "
+            f"this fetch of {len(transactions)} did not return. Save to another "
+            "file with `--output`, or add `--overwrite` to replace it anyway."
+        )
+
+
 def fetch_all(
     output_path: str = "psn_transactions_raw.json",
     limit: int | None = None,
@@ -609,6 +638,7 @@ def fetch_all(
     end_date: str | None = None,
     timezone_name: str | None = None,
     transport: str = "http",
+    overwrite: bool = False,
 ) -> list:
     """Fetch transaction history using the selected transport and optional date bounds."""
     if transport not in SUPPORTED_TRANSPORTS:
@@ -641,6 +671,8 @@ def fetch_all(
         all_tx = _fetch_with_browser(start_timestamp, end_timestamp, limit)
 
     output_file = Path(output_path)
+    if not overwrite:
+        _refuse_to_lose_transactions(output_file, all_tx)
     atomic_write_json(output_file, all_tx)
     console.print(f"✓ Saved [bold]{len(all_tx)}[/bold] transactions to {output_path}")
     return all_tx

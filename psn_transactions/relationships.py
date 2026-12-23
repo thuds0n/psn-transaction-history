@@ -31,7 +31,7 @@ _RELATIONSHIP_CATEGORIES = {"DLC / Add-on", "In-Game Currency"}
 # Store records for recurring subscriptions can carry add-on content types,
 # but a subscription renewal is never content that belongs to a base game.
 NON_RELATIONSHIP_CATEGORIES = {"Subscription"}
-_STORE_RESULT_STATUSES = {"success", "stale_cache"}
+_STORE_RESULT_STATUSES = {"success", "stale_cache", "delisted"}
 
 
 def _sku_base(value: str) -> str:
