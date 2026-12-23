@@ -75,6 +75,11 @@ def fetch(
         "--transport",
         help="Fetch transport: http (default) or browser fallback.",
     ),
+    overwrite: bool = typer.Option(
+        False,
+        "--overwrite",
+        help="Replace the output file even if that loses transactions it already holds.",
+    ),
 ) -> None:
     """Fetch transaction history from PSN and save a raw JSON snapshot."""
     from psn_transactions.fetch import fetch_all
@@ -86,6 +91,7 @@ def fetch(
             end_date=end_date,
             timezone_name=timezone_name,
             transport=transport,
+            overwrite=overwrite,
         )
     except (FileNotFoundError, PSNTransactionsError) as exc:
         typer.secho(str(exc), err=True, fg=typer.colors.RED)

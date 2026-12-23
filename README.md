@@ -54,11 +54,13 @@ psn-transactions fetch
 
 Downloads all transactions to the raw snapshot `psn_transactions_raw.json`.
 The completed snapshot replaces any existing file atomically, so a failed fetch
-leaves the previous snapshot intact. For testing, limit to one page (100
-transactions):
+leaves the previous snapshot intact. A fetch that would lose transactions the
+file already holds, such as one limited by page or date, stops without changing
+it; choose another `--output`, or add `--overwrite` to replace it anyway. For
+testing, limit to one page (100 transactions):
 
 ```bash
-psn-transactions fetch --limit 1
+psn-transactions fetch --limit 1 --output test_transactions.json
 psn-transactions fetch --output my_transactions.json
 ```
 
@@ -78,9 +80,9 @@ available.
 To fetch an inclusive date range, provide a start date, an end date, or both:
 
 ```bash
-psn-transactions fetch --start 2025-01-01
-psn-transactions fetch --end 2025-12-31
-psn-transactions fetch --start 2025-01-01 --end 2025-12-31
+psn-transactions fetch --start 2025-01-01 --output from_2025.json
+psn-transactions fetch --end 2025-12-31 --output to_2025.json
+psn-transactions fetch --start 2025-01-01 --end 2025-12-31 --output 2025.json
 ```
 
 Date bounds use your computer's local timezone by default. The detected IANA
@@ -88,9 +90,9 @@ timezone is shown when fetching, and daylight-saving changes are handled before
 the boundaries are converted to UTC for PSN. Override the timezone when needed:
 
 ```bash
-psn-transactions fetch --start 2025-01-01 --timezone Australia/Sydney
-psn-transactions fetch --start 2025-01-01 --timezone Europe/London
-psn-transactions fetch --start 2025-01-01 --timezone UTC
+psn-transactions fetch --start 2025-01-01 --timezone Australia/Sydney --output from_2025.json
+psn-transactions fetch --start 2025-01-01 --timezone Europe/London --output from_2025.json
+psn-transactions fetch --start 2025-01-01 --timezone UTC --output from_2025.json
 ```
 
 For repeatable scripts, specify `--timezone` explicitly so results do not depend
@@ -155,8 +157,9 @@ psn-transactions enrich --cache-only
 
 During `--refresh`, a temporary Store failure does not discard useful cached
 metadata. The row uses that metadata with an enrichment status of
-`stale_cache` and a detail describing the refresh failure. Confirmed permanent
-results such as HTTP 404 replace the previous cache entry.
+`stale_cache` and a detail describing the refresh failure. A product that has
+since been removed from the Store (HTTP 404) also keeps its cached metadata, with
+a status of `delisted`.
 
 Normal runs show progress, important failures and the saved output path without
 printing purchase names or identifiers. Add `--summary` for detailed aggregate
@@ -300,9 +303,9 @@ lookups. Pressing Control-C saves completed results before the command exits.
 | DLC / Add-on | Store metadata identifies add-on content, or a limited name fallback matches |
 | Bundle | Store metadata identifies a bundle |
 | In-Game Currency | Store metadata identifies virtual currency |
-| Subscription | Store or transaction metadata identifies a subscription |
+| Subscription | Store or transaction metadata identifies a subscription, or the name of an add-on or promotional PS Plus membership includes a billing term such as "12 Month" |
 | Pre-order | Transaction metadata identifies a pre-order |
-| Promotion | Transaction metadata identifies a promotion |
+| Promotion | Transaction metadata identifies a promotion other than a PS Plus membership |
 | Voucher | Transaction metadata identifies a voucher |
 | Other | No supported evidence identified the content type |
 
@@ -337,10 +340,11 @@ example one bought on disc.
 | Status | Meaning |
 |---|---|
 | `success` | Useful Store metadata was returned |
-| `not_found` | The Store returned HTTP 404 |
+| `not_found` | The Store returned HTTP 404 and no earlier metadata is cached |
+| `delisted` | The Store now returns HTTP 404, so metadata cached while the product was listed was used |
 | `no_metadata` | The Store response was valid but lacked useful metadata |
 | `temporary_failure` | A network, rate-limit, server, or response error can be retried later |
-| `stale_cache` | A refresh failed temporarily, so existing useful cached metadata was retained |
+| `stale_cache` | A refresh failed temporarily or returned no metadata, so existing useful cached metadata was retained |
 | `cache_miss` | Cache-only mode had no reusable metadata for the SKU |
 | `missing_sku` | The transaction item has no SKU to look up |
 | `not_applicable` | The transaction has no product item to enrich |
@@ -352,9 +356,10 @@ no useful metadata is retried after one day. Transient network, rate-limit, and
 Store server failures are not cached, so the next `enrich` run can retry them.
 Successful results are reused for 30 days, then looked up again on the next
 `enrich` run; `--refresh` repeats every lookup immediately. `--cache-only` still
-uses successful results older than 30 days. If a refresh fails
-temporarily, the successful cache record is preserved; a confirmed 404 or valid
-no-metadata response replaces it. Changing locale does not reuse metadata from
+uses successful results older than 30 days. A refresh never discards useful
+metadata: after a temporary failure or an empty response the cache record is
+unchanged, and after a 404 it is marked `delisted` and checked again after 30
+days. Changing locale does not reuse metadata from
 another regional Store. Successful records written before relationship metadata
 was introduced are refreshed automatically; `--cache-only` reports those old
 records as cache misses rather than presenting incomplete relationships as

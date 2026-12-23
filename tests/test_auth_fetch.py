@@ -992,6 +992,57 @@ def test_fetch_stops_at_requested_start_date(tmp_path, monkeypatch):
     assert json.loads(output_path.read_text()) == transactions
 
 
+@pytest.fixture
+def existing_snapshot(tmp_path, monkeypatch):
+    auth_file = tmp_path / "auth.json"
+    auth_file.write_text("{}")
+    monkeypatch.setattr(fetch, "AUTH_FILE", auth_file)
+    output_path = tmp_path / "history.json"
+    transactions = [
+        {"id": "TX002", "date": "2025-02-01T00:00:00.000Z"},
+        {"id": "TX001", "date": "2025-01-01T00:00:00.000Z"},
+    ]
+    output_path.write_text(json.dumps(transactions))
+
+    def fetched(result):
+        monkeypatch.setattr(fetch, "_fetch_with_http", lambda *args: result)
+
+    return output_path, transactions, fetched
+
+
+@pytest.mark.parametrize("kept", [0, 1])
+def test_fetch_refuses_to_lose_saved_transactions(existing_snapshot, kept):
+    output_path, transactions, fetched = existing_snapshot
+    fetched(transactions[:kept])
+
+    with pytest.raises(PSNTransactionsError, match="--overwrite"):
+        fetch.fetch_all(output_path=str(output_path), limit=1)
+
+    assert json.loads(output_path.read_text()) == transactions
+
+
+def test_fetch_replaces_snapshot_when_nothing_is_lost(existing_snapshot):
+    output_path, transactions, fetched = existing_snapshot
+    newer = [{"id": "TX003", "date": "2025-03-01T00:00:00.000Z"}, *transactions]
+    fetched(newer)
+
+    fetch.fetch_all(output_path=str(output_path))
+
+    assert json.loads(output_path.read_text()) == newer
+
+
+def test_fetch_cli_overwrite_replaces_a_fuller_snapshot(existing_snapshot):
+    output_path, transactions, fetched = existing_snapshot
+    fetched(transactions[:1])
+
+    result = CliRunner().invoke(
+        app, ["fetch", "--limit", "1", "--overwrite", "--output", str(output_path)]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(output_path.read_text()) == transactions[:1]
+
+
 def test_atomic_output_failure_preserves_existing_export(tmp_path, monkeypatch):
     output_path = tmp_path / "transactions.json"
     output_path.write_text("existing export")
@@ -1042,6 +1093,7 @@ def test_fetch_cli_forwards_date_range(monkeypatch):
             "end_date": "2025-12-31",
             "timezone_name": None,
             "transport": "http",
+            "overwrite": False,
         }
     ]
 

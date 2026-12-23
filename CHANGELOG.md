@@ -4,6 +4,32 @@ All notable changes to this project are recorded here. Versions follow
 [Semantic Versioning](https://semver.org/); while the version is below 1.0,
 a minor bump may add or change CSV columns.
 
+## [Unreleased]
+
+### Added
+
+- `fetch --overwrite` replaces a snapshot even if that loses transactions.
+- `delisted` enrichment status: the Store now returns HTTP 404 for a product,
+  and the metadata cached while it was listed was used.
+
+### Changed
+
+- `fetch` no longer replaces a snapshot when the new result is missing
+  transactions the file already holds, for example with `--limit` or `--start`.
+  It stops with an error unless `--overwrite` is given.
+- PS Plus memberships bought through a promotion are now classified as
+  `Subscription` instead of `Promotion`.
+
+### Fixed
+
+- A Store lookup that returns HTTP 404 or an empty response no longer erases
+  useful cached metadata.
+- `enrich --paid-only` without `--include-base-games` gave some add-ons their
+  own name as `game` when the base game was claimed at zero cost. `game` now
+  matches the other modes.
+- Virtual currency the Store lists as add-on content is now classified as
+  `In-Game Currency` instead of `DLC / Add-on`.
+
 ## [0.2.2] - 2026-11-20
 
 ### Fixed

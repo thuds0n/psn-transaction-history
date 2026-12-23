@@ -33,6 +33,9 @@ NO_METADATA_CACHE_TTL = timedelta(days=1)
 # classifications do get corrected, so successful lookups are refreshed monthly.
 SUCCESS_CACHE_TTL = timedelta(days=30)
 STORE_TIMEOUT_SECONDS = 10
+# Cached records holding Store metadata. A delisted product returned metadata
+# once but is now a 404; what the Store said while it was on sale is kept.
+_METADATA_STATUSES = {"success", "delisted"}
 
 
 class CacheMode(str, Enum):
@@ -195,18 +198,18 @@ def _cached_result(
 
     status = record.get("status")
     metadata = record.get("metadata")
-    if status not in {"success", "not_found", "no_metadata"} or not isinstance(
+    if status not in {*_METADATA_STATUSES, "not_found", "no_metadata"} or not isinstance(
         metadata, dict
     ):
         cache["entries"].pop(_cache_key(sku), None)
         return None
-    if status == "success" and not _metadata_is_useful(metadata):
+    if status in _METADATA_STATUSES and not _metadata_is_useful(metadata):
         cache["entries"].pop(_cache_key(sku), None)
         return None
     metadata_current = (
         record.get("metadata_schema_version") == STORE_METADATA_SCHEMA_VERSION
     )
-    if status == "success" and not metadata_current and not allow_stale_metadata:
+    if status in _METADATA_STATUSES and not metadata_current and not allow_stale_metadata:
         return None
 
     fetched_at = _parse_cache_time(record.get("fetched_at"))
@@ -231,9 +234,9 @@ def _cached_result(
         "cached": True,
         "detail": detail,
     }
-    if status == "success" and not metadata_current:
+    if status in _METADATA_STATUSES and not metadata_current:
         result["metadata_current"] = False
-    if status == "success" and (age is None or age > SUCCESS_CACHE_TTL):
+    if status in _METADATA_STATUSES and (age is None or age > SUCCESS_CACHE_TTL):
         result["expired"] = True
     return result
 
@@ -492,6 +495,47 @@ def _record_lookup_result(sku: str, cache: dict, result: EnrichmentResult) -> No
         )
 
 
+def _keep_cached_metadata(
+    sku: str,
+    cache: dict,
+    result: EnrichmentResult,
+    cached: EnrichmentResult | None,
+) -> EnrichmentResult:
+    """Prefer metadata already held over a lookup that returned none.
+
+    A 404 marks the cached record as delisted and restarts its refresh period.
+    Temporary failures and empty responses leave the record untouched, so the
+    next run looks it up again.
+    """
+    status = result.get("status")
+    if (
+        status not in {"temporary_failure", "not_found", "no_metadata"}
+        or cached is None
+        or cached.get("status") not in _METADATA_STATUSES
+        or not _metadata_is_useful(cached.get("metadata") or {})
+    ):
+        return result
+
+    kept: EnrichmentResult = {
+        "status": "stale_cache",
+        "metadata": cached["metadata"],
+        "cached": True,
+        "network_requested": True,
+    }
+    if status == "not_found":
+        kept["status"] = "delisted"
+        kept["detail"] = "No longer in the Store (HTTP 404); using cached metadata"
+        cache["entries"][_cache_key(sku)].update(
+            status="delisted",
+            fetched_at=_format_cache_time(_utc_now()),
+            detail=kept["detail"],
+        )
+    else:
+        failure_detail = result.get("detail") or "a temporary Store error"
+        kept["detail"] = f"Refresh failed with {failure_detail}; using cached metadata"
+    return kept
+
+
 def _fetch_sku(
     sku: str,
     session: requests.Session | None = None,
@@ -656,22 +700,9 @@ def _enrich_skus(
         ) -> None:
             nonlocal completed_requests
             result = {**result, "network_requested": True}
-            if (
-                result.get("status") == "temporary_failure"
-                and stale_candidate is not None
-                and stale_candidate.get("status") == "success"
-                and _metadata_is_useful(stale_candidate.get("metadata") or {})
-            ):
-                failure_detail = result.get("detail") or "a temporary Store error"
-                result = {
-                    "status": "stale_cache",
-                    "metadata": stale_candidate["metadata"],
-                    "cached": True,
-                    "network_requested": True,
-                    "detail": (
-                        f"Refresh failed with {failure_detail}; using cached metadata"
-                    ),
-                }
+            result = _keep_cached_metadata(
+                representative, cache, result, stale_candidate
+            )
             _record_lookup_result(representative, cache, result)
             for sku in variants:
                 results[sku] = result

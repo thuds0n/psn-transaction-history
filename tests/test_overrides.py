@@ -395,6 +395,29 @@ class TestOverridesInEnrichment:
         assert rows["ITEM-MYSTERY"]["base_game_order_item_id"] == "ITEM-BASE"
         assert rows["ITEM-MYSTERY"]["inclusion_reason"] == "paid"
 
+    @pytest.mark.parametrize("base_game_name", ["", "Merged Name"])
+    def test_game_is_the_same_with_and_without_free_base_games(
+        self, enrich_environment, isolated_overrides_file, base_game_name
+    ):
+        run, _output_path = enrich_environment
+        write_overrides(
+            isolated_overrides_file,
+            [
+                {
+                    "product_key": "en-us|EX0001-CUSA00002_00-MYSTERY",
+                    "base_game_key": BASE_KEY,
+                },
+                {"product_key": BASE_KEY, "game": base_game_name},
+            ],
+        )
+
+        excluded = run(include_base_games=False)
+        included = run(include_base_games=True)
+
+        assert excluded["ITEM-MYSTERY"]["game"] == (base_game_name or "Example Game")
+        for item_id, row in excluded.items():
+            assert row == included[item_id]
+
     def test_curate_seeds_undecided_rows_and_preserves_decisions(
         self, enrich_environment, isolated_overrides_file
     ):
