@@ -1,7 +1,6 @@
 """PlayStation Store metadata lookup and locale-scoped cache management."""
 
 import json
-import re
 from datetime import datetime, timedelta, timezone
 from enum import Enum
 from typing import Any, NotRequired, TypedDict
@@ -14,6 +13,7 @@ from urllib3.util.retry import Retry
 
 from psn_transactions import config as cfg
 from psn_transactions.classify import normalise_token as _normalise_token
+from psn_transactions.classify import sku_base as _sku_base
 from psn_transactions.errors import PSNTransactionsError
 from psn_transactions.paths import app_dir
 from psn_transactions.storage import (
@@ -36,6 +36,14 @@ STORE_TIMEOUT_SECONDS = 10
 # Cached records holding Store metadata. A delisted product returned metadata
 # once but is now a 404; what the Store said while it was on sale is kept.
 _METADATA_STATUSES = {"success", "delisted"}
+# Descriptive fields the Store sometimes stops returning for a listed product.
+_DESCRIPTIVE_FIELDS = (
+    "content_type",
+    "top_category",
+    "platform",
+    "publisher",
+    "release_date",
+)
 
 
 class CacheMode(str, Enum):
@@ -178,11 +186,6 @@ def _save_cache(cache: dict) -> None:
     secure_private_directory(SKU_CACHE_FILE.parent, "SKU cache")
     atomic_write_json(SKU_CACHE_FILE, cache, description="SKU cache")
     secure_private_file(SKU_CACHE_FILE, "SKU cache")
-
-
-def _sku_base(sku: str) -> str:
-    """Strip regional variant suffix (e.g. -E001): EX0001-PPSA00001_00-XXX-E001 -> EX0001-PPSA00001_00-XXX"""
-    return re.sub(r"-[A-Z]\d{3}$", "", sku)
 
 
 def _cached_result(
@@ -503,11 +506,22 @@ def _keep_cached_metadata(
 ) -> EnrichmentResult:
     """Prefer metadata already held over a lookup that returned none.
 
+    A successful lookup replaces the record, but descriptive fields it leaves
+    blank keep their cached values.
+
     A 404 marks the cached record as delisted and restarts its refresh period.
     Temporary failures and empty responses leave the record untouched, so the
     next run looks it up again.
     """
     status = result.get("status")
+    if status == "success" and cached is not None:
+        previous = cached.get("metadata") or {}
+        kept_fields = {
+            field: previous[field]
+            for field in _DESCRIPTIVE_FIELDS
+            if previous.get(field) and not result["metadata"].get(field)
+        }
+        return {**result, "metadata": {**result["metadata"], **kept_fields}}
     if (
         status not in {"temporary_failure", "not_found", "no_metadata"}
         or cached is None

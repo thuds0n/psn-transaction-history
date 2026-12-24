@@ -25,11 +25,22 @@ ADD_ON_DISPLAY_TYPES = frozenset(
     }
 )
 _ADD_ON_SECONDARY_TYPES = {"ADDON", "ADD_ON", "ADD_ON_CONTENT", "DLC"}
+_PRE_ORDER_SKU_TYPES = {"PRE_ORDER", "PRE_ORDER_VOUCHER"}
+_ADD_ON_NAME_KEYWORDS = ("season pass", "skin", "costume", "add-on", "addon", "dlc")
 _FULL_GAME_DISPLAY_TYPES = {"FULL_GAME", "PREMIUM_EDITION"}
 
 
 def normalise_token(value: str) -> str:
     return re.sub(r"[^A-Z0-9]+", "_", value.upper()).strip("_")
+
+
+def sku_base(sku: str) -> str:
+    """Return the Store product ID for a SKU, without its variant ending.
+
+    Purchases end in codes such as -E001, -E00A, -EP02 (pre-order) or -EV02
+    (voucher), which the Store does not recognise as products.
+    """
+    return re.sub(r"-[A-Z][A-Z0-9]\d[A-Z0-9]$", "", sku.strip())
 
 
 def _store_tokens(info: dict, field: str) -> list[str]:
@@ -79,6 +90,31 @@ def is_zero_number(value: Any) -> bool:
 
 def is_negative_number(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool) and value < 0
+
+
+def is_pre_order(sku_type: str) -> bool:
+    """Return whether the transaction marks the item as a pre-order."""
+    return normalise_token(sku_type) in _PRE_ORDER_SKU_TYPES
+
+
+_PURCHASE_METHODS = {
+    "PRODUCT_PURCHASE": "store",
+    "CYCLE_SUBSCRIPTION": "subscription_renewal",
+    "VOUCHER_PURCHASE": "voucher",
+    "POINT_PAYMENT": "points",
+}
+
+
+def purchase_method(tx_type: str, sku_type: str = "") -> str:
+    """Return how a product was obtained, or blank when it is not known."""
+    if normalise_token(sku_type) in {"VOUCHER", "PRE_ORDER_VOUCHER"}:
+        return "voucher"
+    return _PURCHASE_METHODS.get(normalise_token(tx_type), "")
+
+
+def _add_on_name_keyword(name: str) -> str:
+    lowered = name.lower()
+    return next((word for word in _ADD_ON_NAME_KEYWORDS if word in lowered), "")
 
 
 def classify_detailed(
@@ -222,25 +258,38 @@ def classify_detailed(
         category, evidence = store_classification
         return category, True if is_plus_name else None, "store_api", evidence
 
-    if sku_type_token in {"PRE_ORDER", "PRE_ORDER_VOUCHER"}:
+    # How a product was bought does not change what it is. Pre-orders whose
+    # Store listing is gone are games unless the name says otherwise.
+    if is_pre_order(sku_type):
+        keyword = _add_on_name_keyword(name)
+        if keyword:
+            return (
+                "DLC / Add-on",
+                True if is_plus_name else None,
+                "heuristic",
+                f'product name contains "{keyword}"',
+            )
         return (
-            "Pre-order",
+            "Full Game",
             True if is_plus_name else None,
             "transaction",
             f"sku_type={sku_type_token}",
         )
-    if sku_type_token == "PROMOTION":
-        # A discounted PS Plus membership is still a membership; PROMOTION only
-        # describes how it was sold.
+    is_voucher = purchase_method(tx_type, sku_type) == "voucher"
+    if sku_type_token == "PROMOTION" or is_voucher:
+        # A PS Plus membership is still a membership when it is discounted or
+        # redeemed from a retail card; these only describe how it was sold.
         term = RECURRING_TERM_PATTERN.search(name) if is_plus_name else None
         if term:
+            sold_as = "purchase_method=voucher" if is_voucher else "sku_type=PROMOTION"
             return (
                 "Subscription",
                 True,
                 "product_name",
-                "sku_type=PROMOTION; product name contains PS Plus and "
+                f"{sold_as}; product name contains PS Plus and "
                 f'"{term.group(0)}"',
             )
+    if sku_type_token == "PROMOTION":
         return (
             "Promotion",
             True if is_plus_name else None,
@@ -263,14 +312,14 @@ def classify_detailed(
             "product name contains PS Plus",
         )
 
-    for keyword in ("season pass", "skin", "costume", "add-on", "addon", "dlc"):
-        if keyword in name.lower():
-            return (
-                "DLC / Add-on",
-                None,
-                "heuristic",
-                f'product name contains "{keyword}"',
-            )
+    keyword = _add_on_name_keyword(name)
+    if keyword:
+        return (
+            "DLC / Add-on",
+            None,
+            "heuristic",
+            f'product name contains "{keyword}"',
+        )
 
     return "Other", None, "unknown", "no supported classification evidence"
 

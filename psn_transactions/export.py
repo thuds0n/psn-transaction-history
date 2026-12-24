@@ -7,7 +7,8 @@ from pathlib import Path
 
 from rich.console import Console
 
-from psn_transactions import classify, config as cfg, overrides as manual, relationships
+from psn_transactions import classify, config as cfg, overrides as manual
+from psn_transactions import payments as external, relationships
 from psn_transactions import enrich as store
 from psn_transactions.errors import PSNTransactionsError
 from psn_transactions.storage import atomic_write_csv
@@ -30,7 +31,10 @@ ENRICHED_CSV_FIELDS = [
     "enrichment_status", "enrichment_detail", "classification_source",
     "classification_evidence",
     "paid", "paid_minor", "original", "original_minor", "discount",
-    "discount_minor", "tax", "tax_minor", "is_ps_plus", "sku",
+    "discount_minor", "tax", "tax_minor", "external_paid",
+    "external_paid_minor", "external_source", "external_paid_date",
+    "total_cost", "total_cost_minor", "purchase_method", "is_ps_plus",
+    "is_pre_order", "sku",
 ]
 
 PAYMENT_DETAIL_FIELDS = ["payment", "card_last4"]
@@ -229,6 +233,42 @@ def _result_from_cache(sku: str, cache: dict) -> dict | None:
     return None
 
 
+def _cost_fields(
+    product: dict, method: str, payment: dict | None, locale: str
+) -> dict[str, object]:
+    """Return outside payment and total cost, leaving Sony's figures alone.
+
+    A voucher with no recorded amount has an unknown cost, so its total is
+    left blank instead of being reported as free.
+    """
+    fields: dict[str, object] = {
+        "external_paid": "",
+        "external_paid_minor": "",
+        "external_source": "",
+        "external_paid_date": "",
+        "total_cost": "",
+        "total_cost_minor": "",
+        "purchase_method": method,
+    }
+    paid = product.get("total")
+    if payment is not None:
+        fields.update(
+            external_paid=external.format_minor(payment["minor"], locale),
+            external_paid_minor=payment["minor"],
+            external_source=payment["source"],
+            external_paid_date=payment["paid_date"],
+        )
+        total = (paid or 0) + payment["minor"]
+    elif paid is None or (method == "voucher" and paid == 0):
+        return fields
+    else:
+        total = paid
+    fields.update(
+        total_cost=external.format_minor(total, locale), total_cost_minor=total
+    )
+    return fields
+
+
 def flatten_transactions(
     txs: list,
     cache: dict,
@@ -236,6 +276,7 @@ def flatten_transactions(
     enrichment_results: dict[str, dict] | None = None,
     include_payment_details: bool = False,
     overrides: dict[str, dict[str, str]] | None = None,
+    payments: dict[str, dict] | None = None,
 ) -> list[dict]:
     rows = []
     locale = cfg.get_locale() if enriched else ""
@@ -309,7 +350,15 @@ def flatten_transactions(
                     "discount_minor": "",
                     "tax": purchase_details.get("displayOfTax", ""),
                     "tax_minor": "",
+                    "external_paid": "",
+                    "external_paid_minor": "",
+                    "external_source": "",
+                    "external_paid_date": "",
+                    "total_cost": "",
+                    "total_cost_minor": "",
+                    "purchase_method": "",
                     "is_ps_plus": "",
+                    "is_pre_order": "",
                     "sku": "",
                     "payment": payment,
                     "card_last4": card_last4,
@@ -358,7 +407,19 @@ def flatten_transactions(
                 classification_evidence = ""
 
             relationship_values = {}
+            payment_record = (payments or {}).get(product.get("orderItemId") or "")
             if enriched:
+                if (
+                    category == "Voucher"
+                    and is_ps_plus is not True
+                    and payment_record is not None
+                    and payment_record["minor"] > 0
+                ):
+                    # Something bought elsewhere is a purchase to identify, not
+                    # a giveaway, so it is listed for curation.
+                    category = "Other"
+                    classification_source = "unknown"
+                    classification_evidence = "voucher with an outside payment"
                 override = (overrides or {}).get(
                     relationships.product_key(locale, sku)
                 )
@@ -414,7 +475,18 @@ def flatten_transactions(
                     "discount_minor": product.get("discount", ""),
                     "tax": product.get("taxFormatted", ""),
                     "tax_minor": product.get("tax", ""),
+                    **_cost_fields(
+                        product,
+                        classify.purchase_method(
+                            tx_type or "", product.get("skuType") or ""
+                        ),
+                        payment_record,
+                        locale,
+                    ),
                     "is_ps_plus": "" if is_ps_plus is None else is_ps_plus,
+                    "is_pre_order": (
+                        classify.is_pre_order(product.get("skuType") or "") or ""
+                    ),
                     "sku": sku,
                     "payment": payment,
                     "card_last4": card_last4,
@@ -428,8 +500,14 @@ def flatten_transactions(
     return [{field: row[field] for field in fields} for row in rows]
 
 
-def paid_only_transactions(txs: list[dict]) -> tuple[list[dict], Counter]:
-    """Return copies containing paid product rows and counts for skipped data."""
+def paid_only_transactions(
+    txs: list[dict], external_item_ids: set[str] | None = None
+) -> tuple[list[dict], Counter]:
+    """Return copies containing paid product rows and counts for skipped data.
+
+    Items in ``external_item_ids`` were paid for outside the Store, so they
+    are included although Sony records no payment.
+    """
     filtered = []
     counts = Counter()
     for transaction in txs:
@@ -445,6 +523,9 @@ def paid_only_transactions(txs: list[dict]) -> tuple[list[dict], Counter]:
             if classify.is_positive_number(total):
                 paid_products.append(product)
                 counts["included"] += 1
+            elif product.get("orderItemId") in (external_item_ids or set()):
+                paid_products.append(product)
+                counts["external"] += 1
             elif classify.is_zero_number(total):
                 counts["zero_cost"] += 1
             elif classify.is_negative_number(total):
@@ -652,9 +733,13 @@ def _write_csv(
             f"Transaction JSON at {json_path} has an unexpected purchase structure."
         ) from exc
 
+    payments = external.load_payments(cfg.get_locale()) if enriched else {}
     if paid_only:
         try:
-            transactions, paid_counts = paid_only_transactions(transactions)
+            transactions, paid_counts = paid_only_transactions(
+                transactions,
+                {item_id for item_id, record in payments.items() if record["minor"] > 0},
+            )
         except (AttributeError, TypeError) as exc:
             raise PSNTransactionsError(
                 f"Transaction JSON at {json_path} has an unexpected purchase structure."
@@ -667,6 +752,10 @@ def _write_csv(
             f"unknown-price skipped: {paid_counts['unknown_price']}; "
             f"non-product transactions skipped: {paid_counts['non_product']}"
         )
+        if paid_counts["external"]:
+            console.print(
+                f"Paid for outside the Store — included: {paid_counts['external']}"
+            )
 
     cache = store.load_cache() if enriched else {}
     overrides = manual.load_overrides() if enriched else {}
@@ -727,6 +816,7 @@ def _write_csv(
             enrichment_results=enrichment_results,
             include_payment_details=include_payment_details,
             overrides=overrides,
+            payments=payments,
         )
     except (AttributeError, IndexError, KeyError, TypeError, ValueError) as exc:
         raise PSNTransactionsError(
@@ -737,7 +827,11 @@ def _write_csv(
         relationships.link_owned_base_games(rows)
     if enriched and paid_only:
         for row in rows:
-            row["inclusion_reason"] = "paid"
+            row["inclusion_reason"] = (
+                "paid"
+                if classify.is_positive_number(row["paid_minor"])
+                else "external_payment"
+            )
         try:
             reference_transactions = base_game_reference_transactions(
                 all_transactions,
@@ -771,6 +865,7 @@ def _write_csv(
                 enrichment_results=enrichment_results,
                 include_payment_details=include_payment_details,
                 overrides=overrides,
+                payments=payments,
             )
         except (AttributeError, IndexError, KeyError, TypeError, ValueError) as exc:
             raise PSNTransactionsError(
@@ -794,7 +889,24 @@ def _write_csv(
             {key: decision["game"] for key, decision in overrides.items() if decision["game"]},
         )
     if enriched and paid_only and not include_base_games:
-        rows = [row for row in rows if row["inclusion_reason"] == "paid"]
+        rows = [row for row in rows if row["inclusion_reason"] != "base_game_reference"]
+    if enriched:
+        unpriced = sum(
+            item["order_item_id"] not in payments
+            for item in external.voucher_items(all_transactions)
+        )
+        if unpriced:
+            console.print(
+                f"Vouchers with no recorded cost: {unpriced}. Run "
+                "`psn-transactions vouchers` to list them."
+            )
+        unknown = set(payments) - external.item_ids(all_transactions)
+        if unknown:
+            console.print(
+                f"[yellow]External payments not matched to any purchase: "
+                f"{len(unknown)}. Check order_item_id in "
+                f"{external.PAYMENTS_FILE}.[/yellow]"
+            )
     if overrides:
         matched = {row["product_key"] for row in rows} & set(overrides)
         console.print(

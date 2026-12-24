@@ -9,21 +9,37 @@ a minor bump may add or change CSV columns.
 ### Added
 
 - `fetch --overwrite` replaces a snapshot even if that loses transactions.
+- `psn-transactions vouchers` lists redeemed vouchers in a private file,
+  `~/.psn-transactions/external_payments.csv`, for recording what you paid a
+  retailer. Sony records every voucher at zero cost.
+- Enriched columns `external_paid`, `external_paid_minor`, `external_source`,
+  `external_paid_date`, `total_cost`, `total_cost_minor` and `purchase_method`,
+  placed after `tax_minor`. `paid` is still only what Sony recorded.
+- `enrich --paid-only` includes items paid for outside the Store, with an
+  `inclusion_reason` of `external_payment`.
+- `is_pre_order` enriched column, placed after `is_ps_plus`.
 - `delisted` enrichment status: the Store now returns HTTP 404 for a product,
   and the metadata cached while it was listed was used.
 
 ### Changed
 
+- Pre-orders are now classified by what they are, normally `Full Game`, and
+  tagged in `is_pre_order`. The `Pre-order` category is gone and is no longer
+  accepted in the overrides file.
 - `fetch` no longer replaces a snapshot when the new result is missing
   transactions the file already holds, for example with `--limit` or `--start`.
   It stops with an error unless `--overwrite` is given.
-- PS Plus memberships bought through a promotion are now classified as
-  `Subscription` instead of `Promotion`.
+- PS Plus memberships bought through a promotion or redeemed from a voucher are
+  now classified as `Subscription` instead of `Promotion` or `Voucher`.
 
 ### Fixed
 
-- A Store lookup that returns HTTP 404 or an empty response no longer erases
-  useful cached metadata.
+- SKU endings such as `-EV02` (voucher), `-EP02` (pre-order) and `-E00A` are now
+  removed before Store lookups, so those products are found. Their
+  `product_key` changes to match; keys in an existing overrides file are
+  converted when read, and two rows for what is now one product are reported.
+- A Store lookup that returns HTTP 404, an empty response or only part of the
+  earlier details no longer erases useful cached metadata.
 - `enrich --paid-only` without `--include-base-games` gave some add-ons their
   own name as `game` when the base game was claimed at zero cost. `game` now
   matches the other modes.

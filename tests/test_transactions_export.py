@@ -264,6 +264,28 @@ class TestClassify:
         assert category == expected
 
     @pytest.mark.parametrize(
+        ("name", "sku_type", "info", "expected"),
+        [
+            ("Example Game", "PRE_ORDER", {}, "Full Game"),
+            ("Example Game", "PRE_ORDER_VOUCHER", {}, "Full Game"),
+            ("Example Game Season Pass", "PRE_ORDER", {}, "DLC / Add-on"),
+            ("Example Game Season Pass", "PRE_ORDER_VOUCHER", {}, "DLC / Add-on"),
+            ("Example Deluxe", "PRE_ORDER", {"content_type": "BUNDLE"}, "Bundle"),
+        ],
+    )
+    def test_pre_order_is_tagged_and_classified_by_product(
+        self, name, sku_type, info, expected
+    ):
+        product = make_product(name=name, sku="PRE-SKU")
+        product["skuType"] = sku_type
+        rows = _flatten(
+            [make_tx(products=[product])], {"PRE-SKU": info} if info else {}, enrich=True
+        )
+
+        assert rows[0]["category"] == expected
+        assert rows[0]["is_pre_order"] is True
+
+    @pytest.mark.parametrize(
         "info", [{"content_type": "ADD_ON"}, {"top_category": "add_on"}]
     )
     def test_virtual_currency_display_wins_over_add_on(self, info):
@@ -2059,6 +2081,35 @@ class TestSerialEnrichment:
         assert calls == ["SKU001", "SKU001"]
         assert again["SKU001"]["status"] == "delisted"
         assert again["SKU001"]["metadata"] == {"content_type": "ADD_ON"}
+
+    def test_partial_store_response_keeps_missing_descriptive_fields(
+        self, monkeypatch
+    ):
+        cache = self._expired_success_cache(monkeypatch)
+        record = cache["entries"][store_enrich._cache_key("SKU001")]
+        record["metadata"] = {
+            "platform": "PS4",
+            "publisher": "Old Publisher",
+            "parent_products": [{"product_id": "OLD-PARENT"}],
+        }
+        fresh = {"platform": "", "publisher": "New Publisher", "parent_products": []}
+        monkeypatch.setattr(store_enrich, "_store_session", self.FakeSession)
+        monkeypatch.setattr(
+            store_enrich,
+            "_fetch_sku",
+            lambda sku, session=None: {
+                "status": "success",
+                "metadata": fresh,
+                "cached": False,
+            },
+        )
+
+        results = store_enrich._enrich_skus({"SKU001"}, cache)
+
+        expected = {**fresh, "platform": "PS4"}
+        assert results["SKU001"]["metadata"] == expected
+        record = cache["entries"][store_enrich._cache_key("SKU001")]
+        assert record["metadata"] == expected
 
     def test_empty_store_response_keeps_previous_metadata(self, monkeypatch):
         cache = self._expired_success_cache(monkeypatch)

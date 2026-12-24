@@ -8,6 +8,7 @@ precedence over Store evidence, so they survive cache refreshes and re-exports.
 import csv
 from pathlib import Path
 
+from psn_transactions.classify import sku_base
 from psn_transactions.errors import PSNTransactionsError
 from psn_transactions.paths import app_dir
 from psn_transactions.relationships import (
@@ -51,7 +52,6 @@ CATEGORIES = {
     "PS Plus Item",
     "PS Plus Monthly",
     "PS Plus Pack",
-    "Pre-order",
     "Promotion",
     "Subscription",
     "Voucher",
@@ -83,6 +83,24 @@ def _read_rows(path: Path) -> tuple[list[str], list[dict[str, str]]]:
         raise PSNTransactionsError(
             f"Relationship overrides at {path} must have a product_key column."
         )
+    # Keys written before voucher and pre-order SKU endings were recognised.
+    # Two rows that now name one product are refused, never silently dropped.
+    originals: dict[str, tuple[int, str]] = {}
+    for row_number, row in enumerate(rows, start=2):
+        original = (row.get("product_key") or "").strip()
+        for field in ("product_key", "base_game_key"):
+            if row.get(field):
+                row[field] = sku_base(row[field])
+        key = row.get("product_key")
+        if not key:
+            continue
+        first_number, first_original = originals.setdefault(key, (row_number, original))
+        if first_original != original:
+            raise PSNTransactionsError(
+                f"Relationship overrides rows {first_number} and {row_number} are "
+                "now the same product, because SKU endings such as -EV02 are "
+                "ignored; combine them into one row."
+            )
     return fieldnames, rows
 
 
@@ -313,6 +331,10 @@ def seed_overrides(
                     "with psn-transactions enrich."
                 )
             enriched_rows = list(reader)
+            for row in enriched_rows:
+                for field in ("product_key", "base_game_key"):
+                    if row.get(field):
+                        row[field] = sku_base(row[field])
     except (OSError, csv.Error, UnicodeDecodeError) as exc:
         raise PSNTransactionsError(
             f"Could not read enriched CSV {enriched_csv}: {exc}"

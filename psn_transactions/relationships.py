@@ -7,6 +7,7 @@ from psn_transactions.classify import (
     is_positive_number,
     is_zero_number,
     normalise_token,
+    sku_base as _sku_base,
 )
 
 
@@ -32,10 +33,6 @@ _RELATIONSHIP_CATEGORIES = {"DLC / Add-on", "In-Game Currency"}
 # but a subscription renewal is never content that belongs to a base game.
 NON_RELATIONSHIP_CATEGORIES = {"Subscription"}
 _STORE_RESULT_STATUSES = {"success", "stale_cache", "delisted"}
-
-
-def _sku_base(value: str) -> str:
-    return re.sub(r"-[A-Z]\d{3}$", "", value.strip())
 
 
 def product_key(locale: str, product_id: str) -> str:
@@ -278,7 +275,9 @@ def _owned_base_games(rows: list[dict]) -> tuple[dict[str, tuple], dict[str, tup
     for row in rows:
         item_id = row.get("order_item_id") or ""
         amount = row.get("paid_minor")
-        paid = is_positive_number(amount)
+        paid = is_positive_number(amount) or is_positive_number(
+            row.get("external_paid_minor")
+        )
         if not item_id or not (paid or is_zero_number(amount)):
             continue
         ownership = "paid" if paid else "free"
@@ -350,7 +349,7 @@ def missing_base_game_keys(rows: list[dict]) -> set[str]:
 # the product name. Add-ons take the name of their base game instead.
 GAME_CATEGORIES = {"Full Game", "Bundle", "Other"}
 # Rows that belong to a game; subscriptions, promotions and wallet top-ups do not.
-_GAME_ROW_CATEGORIES = GAME_CATEGORIES | {"DLC / Add-on", "In-Game Currency", "Pre-order"}
+_GAME_ROW_CATEGORIES = GAME_CATEGORIES | {"DLC / Add-on", "In-Game Currency"}
 _PLATFORM_TAG = re.compile(
     r"\s*\(?\bPS4\s*(?:&|and)\s*PS5\b\)?|\s+for\s+PS5\b", re.IGNORECASE
 )

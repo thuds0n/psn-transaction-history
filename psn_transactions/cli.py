@@ -189,7 +189,7 @@ def enrich(
     paid_only: bool = typer.Option(
         False,
         "--paid-only",
-        help="Include only product items with a positive item-level total.",
+        help="Include only items with a positive total or a recorded outside payment.",
     ),
     include_base_games: bool = typer.Option(
         False,
@@ -274,6 +274,36 @@ def curate(
         "Fill in category, base_game_key (a product_key from candidates or the "
         "enriched CSV, or none), base_game_title or game, then run enrich again."
     )
+
+
+@app.command()
+def vouchers(
+    input: str = typer.Option(
+        "psn_transactions_raw.json",
+        "--input",
+        help="Path to raw JSON from fetch.",
+    ),
+) -> None:
+    """List redeemed vouchers in a private file for recording what they cost."""
+    from psn_transactions import payments
+    from psn_transactions.export import load_transactions
+
+    try:
+        added, unpriced = payments.seed_payments(
+            load_transactions(input), cfg.get_locale()
+        )
+    except PSNTransactionsError as exc:
+        typer.secho(str(exc), err=True, fg=typer.colors.RED)
+        raise typer.Exit(code=1)
+    typer.echo(
+        f"Added {added} vouchers to {payments.PAYMENTS_FILE}; "
+        f"{unpriced} have no amount."
+    )
+    typer.echo(
+        "Fill in amount with what you paid, or 0 if it cost nothing, then run "
+        "enrich again."
+    )
+
 
 if __name__ == "__main__":
     app()

@@ -128,7 +128,8 @@ classifies purchases and writes `psn_transactions_enriched.csv`. It does not
 modify the raw snapshot.
 
 Use `--paid-only` to include only product items whose item-level total is
-positive. Zero-cost items, negative totals such as refunds, items without a
+positive, or that you recorded paying for outside the Store (see step 6). Other
+zero-cost items, negative totals such as refunds, items without a
 usable numeric total and transactions without product rows are skipped before
 Store lookups. The command prints a count for each group so excluded data is not
 silent.
@@ -225,6 +226,34 @@ Subscriptions never link to a base game, so a `base_game_key` or
 `relationship_evidence` says so. Use `game` to count a subscription towards a
 game instead.
 
+### 6. Record what vouchers cost
+
+Sony records a redeemed voucher at zero cost, whatever you paid a retailer for
+it. Record the real amounts in a private file:
+
+```bash
+psn-transactions vouchers
+psn-transactions vouchers --input my_transactions_raw.json
+```
+
+`vouchers` reads the raw JSON and adds each redeemed voucher to
+`~/.psn-transactions/external_payments.csv`, which is created with owner-only
+permissions. It can be repeated after each fetch; existing rows are never
+changed, and rows without an amount are listed first. Fill in:
+
+| Column | Meaning |
+|---|---|
+| `amount` | What you paid, as a plain number in your Store currency such as `48.00`, or `0` if it cost nothing |
+| `paid_date` | Optional date you paid, as YYYY-MM-DD |
+| `source` | Optional retailer, or what the voucher came with |
+| `notes` | Optional; not exported |
+
+`order_item_id` identifies the purchase, so keep that column as text in a
+spreadsheet. Run `enrich` again to apply the amounts. Voucher codes are never
+written to this file. An amount can also be given for any other item in your
+history by adding a row with its `order_item_id`; it is added to what Sony
+recorded. Invalid rows stop the export with the row number.
+
 ## CSV columns
 
 | Column | Description |
@@ -285,12 +314,17 @@ lookups. Pressing Control-C saves completed results before the command exits.
 | `base_game_match` | `product` when the base game itself was purchased, `edition` when an owned edition or bundle names it as its parent, or `title` for a manual title-only decision |
 | `base_game_order_item_id` | `order_item_id` of the purchase that owns the base game; with `--paid-only` alone, a zero-cost owner is not itself in the output |
 | `game` | The game a purchase counts towards: a manual `game` decision, else the base game an add-on links to, else the product name without ™/® symbols or "PS4 & PS5" tags. Blank for subscriptions, promotions and wallet top-ups |
-| `inclusion_reason` | With `--paid-only`: `paid`, or `base_game_reference` for a zero-cost base game added by `--include-base-games` |
+| `inclusion_reason` | With `--paid-only`: `paid`, `external_payment` for an item paid for only outside the Store, or `base_game_reference` for a zero-cost base game added by `--include-base-games` |
 | `enrichment_status` | Whether Store metadata succeeded, was unavailable, or failed |
 | `enrichment_detail` | Concise lookup outcome or failure detail, without response bodies |
 | `classification_source` | Evidence used: `store_api` (content type, top category, or Store display, secondary and product-type classifications), `transaction`, `product_name`, `heuristic`, `manual`, or `unknown` |
 | `classification_evidence` | Specific rule or metadata value used for classification |
+| `external_paid`, `external_paid_minor` | What you recorded paying outside the Store; blank when nothing is recorded |
+| `external_source`, `external_paid_date` | The retailer and payment date you recorded |
+| `total_cost`, `total_cost_minor` | `paid` plus `external_paid`. Blank for a voucher with no recorded amount, because its cost is unknown |
+| `purchase_method` | `store`, `subscription_renewal`, `voucher` or `points`; blank when the transaction type is not recognised |
 | `is_ps_plus` | `True` only when the product name supplies PS Plus evidence; otherwise empty |
+| `is_pre_order` | `True` when the transaction marks the item as a pre-order; otherwise empty. `category` still says what the product is |
 
 **Category values:**
 
@@ -299,12 +333,11 @@ lookups. Pressing Control-C saves completed results before the command exits.
 | PS Plus Pack | PS Plus name evidence together with a pack or bundle name |
 | PS Plus Monthly | PS Plus name evidence together with a zero item total and positive original item price |
 | PS Plus Item | Other explicitly named PS Plus item |
-| Full Game | Store content type or top category identifies a game |
+| Full Game | Store content type or top category identifies a game, or the item is a pre-order with no Store metadata or add-on wording in its name |
 | DLC / Add-on | Store metadata identifies add-on content, or a limited name fallback matches |
 | Bundle | Store metadata identifies a bundle |
 | In-Game Currency | Store metadata identifies virtual currency |
 | Subscription | Store or transaction metadata identifies a subscription, or the name of an add-on or promotional PS Plus membership includes a billing term such as "12 Month" |
-| Pre-order | Transaction metadata identifies a pre-order |
 | Promotion | Transaction metadata identifies a promotion other than a PS Plus membership |
 | Voucher | Transaction metadata identifies a voucher |
 | Other | No supported evidence identified the content type |
@@ -359,7 +392,8 @@ Successful results are reused for 30 days, then looked up again on the next
 uses successful results older than 30 days. A refresh never discards useful
 metadata: after a temporary failure or an empty response the cache record is
 unchanged, and after a 404 it is marked `delisted` and checked again after 30
-days. Changing locale does not reuse metadata from
+days. When a successful response leaves out the platform, publisher, release date
+or content type, the cached values are kept. Changing locale does not reuse metadata from
 another regional Store. Successful records written before relationship metadata
 was introduced are refreshed automatically; `--cache-only` reports those old
 records as cache misses rather than presenting incomplete relationships as
@@ -373,6 +407,7 @@ The processing code is separated by responsibility:
 - `classify.py` contains pure classification rules and evidence generation.
 - `relationships.py` contains pure add-on subtype and relationship evidence
   handling, and links add-ons to the purchase that owns their base game.
+- `payments.py` loads, validates and seeds amounts paid outside the Store.
 - `overrides.py` loads, validates, applies and seeds private manual decisions.
 - `enrich.py` contains the serial Store client and locale-scoped cache.
 - `export.py` contains CSV schemas, transaction flattening and the explicit
