@@ -31,9 +31,6 @@ env/
 .env
 .env.*
 
-# Claude Code
-.claude/
-
 # PSN data — never commit raw history or credentials
 *.json
 *.csv
